@@ -1,0 +1,6 @@
+ticker,shares,cost_basis,target_weight
+AAPL,20,150.00,0.20
+MSFT,10,280.00,0.20
+VOO,15,380.00,0.40
+BND,40,72.00,0.15
+NVDA,5,120.00,0.05
