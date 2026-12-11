@@ -7,7 +7,8 @@ from dataclasses import replace
 
 from .broker import PaperBroker
 from .data import YahooData
-from .decider import LLMDecider, RuleDecider
+from ..providers import PROVIDERS, default_model
+from .decider import LLMDecider, OpenAICompatDecider, RuleDecider
 from .limits import Limits
 from .runner import ET, Trader, market_open
 from datetime import datetime
@@ -34,7 +35,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state", default="paper_state.json")
     ap.add_argument("--log", default="decisions.jsonl")
     ap.add_argument("--decider", choices=["llm", "rules"], default="llm")
-    ap.add_argument("--model", default="claude-sonnet-4-5")
+    ap.add_argument("--provider", choices=list(PROVIDERS), default="groq")
+    ap.add_argument("--model", default=None, help="defaults to the provider's default model")
     ap.add_argument("--interval", type=int, default=300, help="seconds between cycles")
     ap.add_argument("--ignore-hours", action="store_true", help="test only: skip market-hours and staleness checks")
     args = ap.parse_args(argv)
@@ -45,9 +47,15 @@ def main(argv: list[str] | None = None) -> int:
         status(broker)
         return 0
     try:
-        decider = LLMDecider(limits, args.model) if args.decider == "llm" else RuleDecider()
+        model = args.model or default_model(args.provider)
+        if args.decider == "rules":
+            decider = RuleDecider()
+        elif args.provider == "anthropic":
+            decider = LLMDecider(limits, model)
+        else:
+            decider = OpenAICompatDecider(limits, args.provider, model)
     except Exception as e:
-        print(f"Could not start LLM decider ({e}). Set ANTHROPIC_API_KEY or use --decider rules.", file=sys.stderr)
+        print(f"Could not start LLM decider ({e}). Set the provider's API key (GROQ_API_KEY or ANTHROPIC_API_KEY) or use --decider rules.", file=sys.stderr)
         return 1
     trader = Trader(broker, YahooData(), decider, limits, args.log, check_hours=not args.ignore_hours)
     if args.command == "once":

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from typing import Protocol
 
+from ..providers import make_openai_client, to_openai_tool
 from .limits import Limits
 from .models import Decision, Snapshot
 
@@ -88,9 +89,46 @@ class LLMDecider:
         block = next((b for b in resp.content if b.type == "tool_use"), None)
         if block is None:
             return Decision("none", "model returned no decision")
-        a = block.input
-        return Decision(
-            action=a.get("action", "none"), reason=a.get("reason", ""), symbol=a.get("symbol"),
-            structure=a.get("structure"), long_strike=a.get("long_strike"),
-            short_strike=a.get("short_strike"), position_id=a.get("position_id"),
+        return _to_decision(block.input)
+
+
+def _to_decision(a: dict) -> Decision:
+    return Decision(
+        action=a.get("action", "none"), reason=a.get("reason", ""), symbol=a.get("symbol"),
+        structure=a.get("structure"), long_strike=a.get("long_strike"),
+        short_strike=a.get("short_strike"), position_id=a.get("position_id"),
+    )
+
+
+class OpenAICompatDecider:
+    """Works with Groq and any other OpenAI-compatible endpoint."""
+
+    def __init__(self, limits: Limits, provider: str, model: str):
+        self.client = make_openai_client(provider)
+        self.model, self.limits = model, limits
+
+    def decide(self, snaps, positions, account) -> Decision:
+        payload = {
+            "allowed_symbols": list(self.limits.symbols),
+            "allowed_structures": list(self.limits.structures),
+            "max_loss_per_trade_usd": self.limits.max_loss_per_trade,
+            "contract_multiplier": 100,
+            "account": account,
+            "open_positions": positions,
+            "market": [s.for_llm() for s in snaps.values()],
+        }
+        resp = self.client.chat.completions.create(
+            model=self.model,
+            max_tokens=600,
+            messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": json.dumps(payload)}],
+            tools=[to_openai_tool(DECIDE_TOOL)],
+            tool_choice={"type": "function", "function": {"name": "decide"}},
         )
+        calls = resp.choices[0].message.tool_calls
+        if not calls:
+            return Decision("none", "model returned no decision")
+        try:
+            args = json.loads(calls[0].function.arguments)
+        except json.JSONDecodeError:
+            return Decision("none", "model returned malformed decision")
+        return _to_decision(args)
